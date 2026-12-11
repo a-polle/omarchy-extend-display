@@ -2,7 +2,7 @@
 
 Turn an old laptop into a second screen for an Omarchy desktop. Hyprland creates a new output to the right of the existing display. WayVNC serves that output on the Omarchy host's loopback interface, and an SSH tunnel carries it to a VNC viewer on the second machine.
 
-The viewer can send keyboard and mouse input. Use a trusted client and SSH account, and keep both ends of the tunnel bound to loopback.
+The viewer can send keyboard and mouse input. SSH authenticates and encrypts the connection between machines. WayVNC has no separate password in this setup, so other local users on either machine can connect to its loopback port while it is open. Use this on machines you control.
 
 ## What you need
 
@@ -12,10 +12,12 @@ The viewer can send keyboard and mouse input. Use a trusted client and SSH accou
 
 ## Install on the Omarchy host
 
-Install WayVNC if needed with `omarchy pkg add wayvnc`. Then run these commands from the cloned repository as your desktop user.
+Install WayVNC if needed with `omarchy pkg add wayvnc`. Then clone the repository and install the script and unit as your desktop user.
 
 ```bash
-install -Dm755 extend-display ~/.local/bin/extend-display
+git clone https://github.com/a-polle/omarchy-extend-display.git
+cd omarchy-extend-display
+install -Dm755 omarchy-extend-display ~/.local/bin/omarchy-extend-display
 install -Dm644 omarchy-extend-display.service ~/.config/systemd/user/omarchy-extend-display.service
 systemctl --user daemon-reload
 ```
@@ -31,7 +33,7 @@ ssh omarchy-host systemctl --user start omarchy-extend-display.service
 ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:5901:127.0.0.1:5901 omarchy-host
 ```
 
-Leave the tunnel open. In the viewer, connect to host `127.0.0.1`, port `5901`. With TigerVNC's command line, use `vncviewer 127.0.0.1::5901`. If the viewer connects before the output is ready, retry once the service journal reports that the output is being served.
+Leave the tunnel open. The host service is ready when its journal reports `Serving HEADLESS-extend-…`. In the viewer, connect to host `127.0.0.1`, port `5901`. With TigerVNC's command line, use `vncviewer 127.0.0.1::5901`.
 
 Move a window to the new output with your usual Hyprland monitor controls. If the host is a laptop, closing its lid with this output active can trigger Omarchy's clamshell behavior and switch off the built-in display.
 
@@ -51,7 +53,7 @@ Use `journalctl --user -u omarchy-extend-display.service -e` on the Omarchy host
 
 ```bash
 systemctl --user stop omarchy-extend-display.service
-rm ~/.config/systemd/user/omarchy-extend-display.service ~/.local/bin/extend-display
+rm ~/.config/systemd/user/omarchy-extend-display.service ~/.local/bin/omarchy-extend-display
 systemctl --user daemon-reload
 ```
 
@@ -59,4 +61,4 @@ Remove `~/.config/omarchy-extend-display/config` separately if you created it an
 
 ## Verification
 
-Verified with an isolated Hyprland compositor on the Omarchy host and an SSH tunnel initiated by a 2012 MacBook Air running Omarchy. The VNC protocol test received the requested 1280×720 output through the tunnel. WayVNC selected only that output and listened only on loopback. Closing the last client and timing out without a client both left the original compositor output intact.
+Verified with an isolated Hyprland compositor on the Omarchy host and an SSH tunnel initiated by a 2012 MacBook Air running Omarchy. The systemd-managed server delivered the requested 1280×720 output through the tunnel to a VNC protocol test client on the MacBook Air. WayVNC selected only that output and listened only on loopback. Tested cleanup after the last viewer disconnected, the connection timed out, a stop arrived during startup, and the port was already occupied. Also verified that a second launch leaves the running instance alone.

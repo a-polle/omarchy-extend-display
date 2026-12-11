@@ -6,5 +6,5 @@ PartOf=graphical-session.target
 [Service]
 Type=exec
 EnvironmentFile=-%h/.config/omarchy-extend-display/config
-ExecStart=%h/.local/bin/extend-display
+ExecStart=%h/.local/bin/omarchy-extend-display
 TimeoutStopSec=10

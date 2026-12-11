@@ -8,7 +8,7 @@ fps=${EXTEND_FPS:-30}
 port=${EXTEND_PORT:-5901}
 start_timeout=${EXTEND_START_TIMEOUT:-60}
 
-die() { printf 'extend-display: %s\n' "$*" >&2; exit 1; }
+die() { printf 'omarchy-extend-display: %s\n' "$*" >&2; exit 1; }
 
 [[ $mode =~ ^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}(@[1-9][0-9]*(\.[0-9]+)?)?$ ]] || die "Invalid mode"
 [[ $scale =~ ^[0-9]+(\.[0-9]+)?$ && $scale =~ [1-9] ]] || die "Invalid scale"
@@ -24,7 +24,6 @@ flock -n "$lock_fd" || die "A session is already running"
 socket="$XDG_RUNTIME_DIR/omarchy-extend-display.sock"
 output="HEADLESS-extend-$$"
 vnc_pid=
-created=0
 
 cleanup() {
   trap - EXIT
@@ -33,21 +32,19 @@ cleanup() {
     wait "$vnc_pid" 2>/dev/null || true
   fi
   rm -f -- "$socket"
-  if (( created )); then
-    hyprctl output remove "$output" >/dev/null || true
-  fi
+  hyprctl output remove "$output" >/dev/null 2>&1 || true
 }
 
 if ! hyprctl -j monitors all | jq -e --arg output "$output" 'all(.[]; .name != $output)' >/dev/null; then
   die "Could not verify that $output is available"
 fi
 
+# Cleanup owns this name from here, even if a stop arrives during creation.
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
 rm -f -- "$socket"
 
 [[ $(hyprctl output create headless "$output") == ok ]] || die "Could not create $output"
-created=1
 [[ $(hyprctl eval "hl.monitor({ output = \"$output\", mode = \"$mode\", position = \"$position\", scale = $scale })") == ok ]] || die "Could not configure $output"
 
 width=${mode%%x*}
@@ -67,6 +64,18 @@ done
 wayvnc -C /dev/null -o "$output" -S "$socket" -e -R -r -f "$fps" \
   -n "Omarchy extended display" "127.0.0.1:$port" {lock_fd}>&- &
 vnc_pid=$!
+# The control socket becomes available only after WayVNC initializes.
+for (( attempt = 0; attempt < 25; attempt++ )); do
+  if wayvncctl -S "$socket" version >/dev/null 2>&1; then
+    break
+  fi
+  if ! kill -0 "$vnc_pid" 2>/dev/null; then
+    wait "$vnc_pid" || true
+    die "WayVNC exited before it was ready"
+  fi
+  sleep 0.2
+done
+(( attempt < 25 )) || die "WayVNC did not become ready"
 printf 'Serving %s at 127.0.0.1:%s\n' "$output" "$port"
 
 deadline=$(( SECONDS + start_timeout ))
