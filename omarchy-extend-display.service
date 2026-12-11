@@ -1,0 +1,10 @@
+[Unit]
+Description=Serve an Omarchy extended display over loopback VNC
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=exec
+EnvironmentFile=-%h/.config/omarchy-extend-display/config
+ExecStart=%h/.local/bin/extend-display
+TimeoutStopSec=10

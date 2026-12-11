@@ -1,0 +1,7 @@
+# Copy to ~/.config/omarchy-extend-display/config and restart the user service.
+EXTEND_MODE=1366x768@60
+EXTEND_SCALE=1
+EXTEND_POSITION=auto-right
+EXTEND_FPS=30
+EXTEND_PORT=5901
+EXTEND_START_TIMEOUT=60

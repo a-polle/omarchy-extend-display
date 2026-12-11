@@ -1,0 +1,84 @@
+#!/bin/bash
+set -euo pipefail
+
+mode=${EXTEND_MODE:-1366x768@60}
+scale=${EXTEND_SCALE:-1}
+position=${EXTEND_POSITION:-auto-right}
+fps=${EXTEND_FPS:-30}
+port=${EXTEND_PORT:-5901}
+start_timeout=${EXTEND_START_TIMEOUT:-60}
+
+die() { printf 'extend-display: %s\n' "$*" >&2; exit 1; }
+
+[[ $mode =~ ^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}(@[1-9][0-9]*(\.[0-9]+)?)?$ ]] || die "Invalid mode"
+[[ $scale =~ ^[0-9]+(\.[0-9]+)?$ && $scale =~ [1-9] ]] || die "Invalid scale"
+[[ $position =~ ^(auto(-right|-left|-up|-down)?|-?[0-9]+x-?[0-9]+)$ ]] || die "Invalid position"
+[[ $fps =~ ^[1-9][0-9]{0,2}$ ]] || die "Invalid frame rate"
+[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && (( port <= 65535 )) || die "Invalid port"
+[[ $start_timeout =~ ^[1-9][0-9]{0,3}$ ]] || die "Invalid start timeout"
+[[ -n ${XDG_RUNTIME_DIR:-} && -n ${WAYLAND_DISPLAY:-} && -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || die "Start this in a Hyprland session"
+
+exec {lock_fd}>"$XDG_RUNTIME_DIR/omarchy-extend-display.lock"
+flock -n "$lock_fd" || die "A session is already running"
+
+socket="$XDG_RUNTIME_DIR/omarchy-extend-display.sock"
+output="HEADLESS-extend-$$"
+vnc_pid=
+created=0
+
+cleanup() {
+  trap - EXIT
+  if [[ -n $vnc_pid ]]; then
+    kill "$vnc_pid" 2>/dev/null || true
+    wait "$vnc_pid" 2>/dev/null || true
+  fi
+  rm -f -- "$socket"
+  if (( created )); then
+    hyprctl output remove "$output" >/dev/null || true
+  fi
+}
+
+if ! hyprctl -j monitors all | jq -e --arg output "$output" 'all(.[]; .name != $output)' >/dev/null; then
+  die "Could not verify that $output is available"
+fi
+
+trap cleanup EXIT
+trap 'exit 0' HUP INT TERM
+rm -f -- "$socket"
+
+[[ $(hyprctl output create headless "$output") == ok ]] || die "Could not create $output"
+created=1
+[[ $(hyprctl eval "hl.monitor({ output = \"$output\", mode = \"$mode\", position = \"$position\", scale = $scale })") == ok ]] || die "Could not configure $output"
+
+width=${mode%%x*}
+height=${mode#*x}
+height=${height%%@*}
+for (( attempt = 0; attempt < 25; attempt++ )); do
+  if hyprctl -j monitors | jq -e --arg output "$output" --argjson w "$width" --argjson h "$height" \
+    'any(.[]; .name == $output and .width == $w and .height == $h)' >/dev/null; then
+    break
+  fi
+  sleep 0.2
+done
+(( attempt < 25 )) || die "$output did not reach ${width}x${height}"
+
+# SSH provides authentication and encryption. Ignore default WayVNC config so
+# the listener and capture selection always come from these arguments.
+wayvnc -C /dev/null -o "$output" -S "$socket" -e -R -r -f "$fps" \
+  -n "Omarchy extended display" "127.0.0.1:$port" {lock_fd}>&- &
+vnc_pid=$!
+printf 'Serving %s at 127.0.0.1:%s\n' "$output" "$port"
+
+deadline=$(( SECONDS + start_timeout ))
+while kill -0 "$vnc_pid" 2>/dev/null; do
+  if wayvncctl -S "$socket" -j client-list 2>/dev/null | jq -e 'length > 0' >/dev/null; then
+    wait "$vnc_pid"
+    exit
+  fi
+  if (( SECONDS >= deadline )); then
+    printf 'No viewer connected within %s seconds\n' "$start_timeout"
+    exit 0
+  fi
+  sleep 1
+done
+wait "$vnc_pid"
