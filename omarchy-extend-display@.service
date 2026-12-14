@@ -1,0 +1,10 @@
+[Unit]
+Description=Serve an Omarchy extended display on loopback port %i
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=exec
+EnvironmentFile=-%h/.config/omarchy-extend-display/%i.conf
+ExecStart=%h/.local/bin/omarchy-extend-display %i
+TimeoutStopSec=10
