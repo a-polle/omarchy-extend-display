@@ -14,7 +14,7 @@ die() { printf 'omarchy-extend-display: %s\n' "$*" >&2; exit 1; }
 [[ $scale =~ ^[0-9]+(\.[0-9]+)?$ && $scale =~ [1-9] ]] || die "Invalid scale"
 [[ $position =~ ^(auto(-right|-left|-up|-down)?|-?[0-9]+x-?[0-9]+)$ ]] || die "Invalid position"
 [[ $fps =~ ^[1-9][0-9]{0,2}$ ]] || die "Invalid frame rate"
-[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && (( port <= 65535 )) || die "Invalid port"
+if ! [[ $port =~ ^[1-9][0-9]{3,4}$ ]] || (( port > 65535 )); then die "Invalid port"; fi
 [[ $start_timeout =~ ^[1-9][0-9]{0,3}$ ]] || die "Invalid start timeout"
 [[ -n ${XDG_RUNTIME_DIR:-} && -n ${WAYLAND_DISPLAY:-} && -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || die "Start this in a Hyprland session"
 
