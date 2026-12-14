@@ -1,64 +1,101 @@
-# Use an old Mac as a second monitor for Omarchy
+# Use a second Omarchy device as an extended monitor
 
-Turn an old laptop into a second screen for an Omarchy desktop. Hyprland creates a new output to the right of the existing display. WayVNC serves that output on the Omarchy host's loopback interface, and an SSH tunnel carries it to a VNC viewer on the second machine.
+Extend your Omarchy desktop onto another Omarchy device over SSH. Move a window onto the second screen while you keep working on the first. Each additional device can display its own part of the desktop.
 
-The viewer can send keyboard and mouse input. SSH authenticates and encrypts the connection between machines. WayVNC has no separate password in this setup, so other local users on either machine can connect to its loopback port while it is open. Use this on machines you control.
+- The **host** runs your apps. Hyprland creates a virtual monitor to the right of the existing display by default. WayVNC streams the new monitor.
+- The **viewer** displays that monitor in a VNC window or full screen. Its keyboard and mouse can control the host.
 
-## What you need
+## Before you start
 
-- An Omarchy host with Hyprland 0.57 or later, Bash, jq, util-linux, and WayVNC with `--exit-on-disconnect` support. Tested with Omarchy 4.6.1, Hyprland 0.57.2, and WayVNC 0.10.2.
-- An SSH service already configured on the Omarchy host and an SSH client on the old Mac or other second machine. The example assumes that `ssh omarchy-host` logs in as the same user who owns the running desktop session.
-- A VNC viewer on the second machine. TigerVNC and Remmina can connect to the loopback port at the client end of the tunnel.
+Use devices and accounts you trust. SSH authenticates and encrypts traffic between the devices. Both ends listen only on the local machine, but WayVNC has no separate password here. Other local users on either device can connect while the corresponding port is open.
 
-## Install on the Omarchy host
+**Stop the service before removing the virtual monitor.** If a monitor disappears unexpectedly, WayVNC can switch to another display. The script stops the server when it detects a capture change. Another display may be visible briefly before shutdown.
 
-Install WayVNC if needed with `omarchy pkg add wayvnc`. Then clone the repository and install the script and unit as your desktop user.
+On the viewer, check that `ssh omarchy-host` logs in as the user running the host desktop. Replace `omarchy-host` throughout with your SSH alias or `user@hostname`. Install a VNC viewer such as TigerVNC with `omarchy pkg add tigervnc` if needed.
+
+## Install on the host
+
+Use a running Omarchy session with Hyprland 0.57 or later, Bash, jq, coreutils, util-linux and WayVNC with `wayvncctl`. Install WayVNC with `omarchy pkg add wayvnc` if needed. Run these commands as your desktop user.
 
 ```bash
 git clone https://github.com/a-polle/omarchy-extend-display.git
 cd omarchy-extend-display
 install -Dm755 omarchy-extend-display ~/.local/bin/omarchy-extend-display
-install -Dm644 omarchy-extend-display.service ~/.config/systemd/user/omarchy-extend-display.service
+install -Dm644 -t ~/.config/systemd/user omarchy-extend-display.service omarchy-extend-display@.service
 systemctl --user daemon-reload
 ```
 
-The service uses the Hyprland session variables already imported into Omarchy's user systemd manager. If necessary, check them with `systemctl --user show-environment`. It needs `HYPRLAND_INSTANCE_SIGNATURE`, `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`.
+## Connect from the viewer
 
-## Connect from the old Mac
-
-Replace `omarchy-host` with your actual SSH host alias. From the old Mac, start the service and open the tunnel.
+Start the host service and open an SSH tunnel from the viewer.
 
 ```bash
 ssh omarchy-host systemctl --user start omarchy-extend-display.service
 ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:5901:127.0.0.1:5901 omarchy-host
 ```
 
-Leave the tunnel open. The host service is ready when its journal reports `Serving HEADLESS-extend-…`. In the viewer, connect to host `127.0.0.1`, port `5901`. With TigerVNC's command line, use `vncviewer 127.0.0.1::5901`.
+Leave the tunnel open. In a second terminal on the viewer, run TigerVNC.
 
-Move a window to the new output with your usual Hyprland monitor controls. If the host is a laptop, closing its lid with this output active can trigger Omarchy's clamshell behavior and switch off the built-in display.
+```bash
+vncviewer 127.0.0.1::5901
+```
 
-Closing the last viewer ends the VNC server and removes the virtual output. If nobody connects within 60 seconds, the service removes the output on its own. Stop the SSH tunnel with Ctrl+C. To stop the host service manually:
+With Remmina, select VNC and connect to `127.0.0.1` on port `5901`. On the host, move a window to the new monitor using your usual Hyprland controls.
+
+Closing the last viewer for a monitor stops its server and removes that monitor. If nobody connects within 60 seconds, the service removes it automatically. Press Ctrl+C in the tunnel terminal to close the SSH connection. To stop the service manually, run this on the viewer.
 
 ```bash
 ssh omarchy-host systemctl --user stop omarchy-extend-display.service
 ```
 
-## Configure or troubleshoot
+## Add more Omarchy devices
 
-Copy `config.example` to `~/.config/omarchy-extend-display/config` to change resolution, scale, position, frame rate, port, or the initial connection timeout. Restart the service after making changes. If you change the host port, update the last port in the SSH forward as well.
-
-Use `journalctl --user -u omarchy-extend-display.service -e` on the Omarchy host to inspect startup or connection problems. If a Hyprland configuration reload changes the virtual monitor's layout, restart the service to reapply its mode and position.
-
-## Remove
+Give each additional monitor a different host port. For example, leave the first viewer on port `5901`. On another Omarchy device, start a second monitor on port `5902` and open its tunnel.
 
 ```bash
-systemctl --user stop omarchy-extend-display.service
-rm ~/.config/systemd/user/omarchy-extend-display.service ~/.local/bin/omarchy-extend-display
+ssh omarchy-host systemctl --user start omarchy-extend-display@5902.service
+ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:5902:127.0.0.1:5902 omarchy-host
+```
+
+In a second terminal on that device, run `vncviewer 127.0.0.1::5902`. Repeat with another unused port for each additional monitor. To stop just this monitor, run `ssh omarchy-host systemctl --user stop omarchy-extend-display@5902.service`.
+
+## Configure the host
+
+Copy [config.example](config.example) to the host path for the service you want to customize. Create the directory with `mkdir -p ~/.config/omarchy-extend-display` if needed.
+
+| Service | Configuration file | Host port |
+| --- | --- | --- |
+| `omarchy-extend-display.service` | `~/.config/omarchy-extend-display/config` | `EXTEND_PORT` defaults to 5901 |
+| `omarchy-extend-display@5902.service` | `~/.config/omarchy-extend-display/5902.conf` | The number after `@` overrides `EXTEND_PORT` |
+
+Each service reads only its own file. For example, to put a 1920×1080 monitor on the left, set these values in its file.
+
+```ini
+EXTEND_MODE=1920x1080@60
+EXTEND_POSITION=auto-left
+```
+
+Restart the corresponding service and reconnect. If you change the host port, change the last port in the SSH forward too. The first port is local to the viewer and must match the one you give the VNC client.
+
+## Troubleshooting
+
+- **Connection refused.** Check `journalctl --user -u omarchy-extend-display.service -e` on the host. Substitute the numbered service name if applicable. Wait for `Serving HEADLESS-extend-…` before connecting. Start the service again if it timed out.
+- **Session unavailable.** The host user service needs `HYPRLAND_INSTANCE_SIGNATURE`, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` from the running desktop. Check with `systemctl --user show-environment | grep -E '^(HYPRLAND_INSTANCE_SIGNATURE|WAYLAND_DISPLAY|XDG_RUNTIME_DIR)='`.
+- **Port or output in use.** Each service needs a free port and monitor name. Check `hyprctl monitors all` for `HEADLESS-extend-<port>`. The script leaves existing monitors alone.
+- **Layout changed.** Restart the affected service after a Hyprland configuration reload to reapply its settings. Closing a host laptop's lid can switch off its built-in display while a virtual monitor is active.
+
+## Tests
+
+Run `python3 -B tests/integration.py` from a Wayland desktop with the host dependencies installed. The suite opens a temporary nested Hyprland window and local VNC listeners. It checks pixel delivery, independent monitors, duplicate starts, invalid settings, occupied ports, existing outputs, timeouts, disconnects, forced output loss and cleanup.
+
+Tested with Omarchy 4.6.1, Hyprland 0.57.2 and WayVNC 0.10.2. A VNC protocol client on a second Omarchy device received a 1280×720 frame over SSH while a local client received a separate 1024×768 frame.
+
+## Remove from the host
+
+```bash
+systemctl --user stop omarchy-extend-display.service 'omarchy-extend-display@*.service'
+rm ~/.config/systemd/user/omarchy-extend-display{,@}.service ~/.local/bin/omarchy-extend-display
 systemctl --user daemon-reload
 ```
 
-Remove `~/.config/omarchy-extend-display/config` separately if you created it and no longer want the settings.
-
-## Verification
-
-Verified with an isolated Hyprland compositor on the Omarchy host and an SSH tunnel initiated by a 2012 MacBook Air running Omarchy. The systemd-managed server delivered the requested 1280×720 output through the tunnel to a VNC protocol test client on the MacBook Air. WayVNC selected only that output and listened only on loopback. Tested cleanup after the last viewer disconnected, the connection timed out, a stop arrived during startup, and the port was already occupied. Also verified that a second launch leaves the running instance alone.
+Remove your configuration files separately if you no longer want the settings.
