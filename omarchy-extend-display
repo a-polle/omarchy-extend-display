@@ -85,8 +85,10 @@ done
 # SSH provides authentication and encryption. The server listens on a socket
 # in the runtime directory, which only this user can enter, so no TCP port is
 # open on the host. Ignore default WayVNC config so the listener and capture
-# selection always come from these arguments.
-wayvnc -C /dev/null -o "$output" -S "$socket" -e -R -r -f "$fps" \
+# selection always come from these arguments. Name Hyprland's own seat, since
+# WayVNC otherwise takes the newest one. A plugin can add a seat, and Hyprland
+# crashes when the cursor of such a seat is captured.
+wayvnc -C /dev/null -o "$output" -S "$socket" -s Hyprland -e -R -r -f "$fps" \
   -n "Omarchy extended display" "unix:$vnc_socket" {lock_fd}>&- &
 vnc_pid=$!
 

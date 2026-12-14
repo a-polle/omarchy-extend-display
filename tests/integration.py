@@ -16,6 +16,7 @@ from viewer import connect
 
 SCRIPT = Path(__file__).resolve().parents[1] / "omarchy-extend-display"
 BASE = "HEADLESS-base"
+CUA = Path("/usr/lib/cua/hyprland/cua-hyprland-plugin.so")
 
 
 def eventually(predicate, timeout=6):
@@ -45,13 +46,14 @@ def stop(process):
             raise
 
 
-class Display(unittest.TestCase):
+class Session(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         parent = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
         if not parent.is_socket():
             raise RuntimeError("Run inside a Wayland session")
-        tmp = tempfile.TemporaryDirectory(prefix="extend-", dir="/tmp")
+        # A short path leaves room for socket names below it.
+        tmp = tempfile.TemporaryDirectory(prefix="ed-", dir="/tmp")
         cls.addClassCleanup(tmp.cleanup)
         root = cls.root = Path(tmp.name)
         env = cls.env = {k: v for k, v in os.environ.items()
@@ -148,6 +150,8 @@ class Display(unittest.TestCase):
             self.assertIsNone(proc.poll(), log.read_text())
         return proc, log
 
+
+class Display(Session):
     def test_invalid_settings(self):
         for key, value in [("EXTEND_MODE", "0x720"), ("EXTEND_SCALE", "0"),
                            ("EXTEND_POSITION", "auto;"), ("EXTEND_FPS", "-1"),
@@ -247,6 +251,27 @@ class Display(unittest.TestCase):
             self.assertIsNone(second.poll(), other_log.read_text())
             self.assertEqual(self.monitors(), self.original | {f"HEADLESS-extend-{second_port}"})
         self.assertEqual(second.wait(timeout=3), 0, other_log.read_text())
+
+
+@unittest.skipUnless(CUA.exists(), "Needs the Cua plugin, which adds a second seat")
+class SecondSeat(Session):
+    def test_viewer_uses_hyprland_seat(self):
+        self.assertEqual(self.ctl("plugin", "load", str(CUA)), "ok")
+        (self.root / "hyprland.lua").write_text("hl.config({ plugin = { cua = { enabled = true } } })\n")
+        self.ctl("reload")
+        transport = eventually(lambda: next(
+            (t for t in [json.loads(self.ctl("-j", "cua:status"))["transport"]]
+             if t["ready"] or t["last_error"]), None))
+        if not transport["ready"]:
+            self.skipTest(transport["last_error"])
+        proc, log = self.start()
+        with connect(self.vnc(), 1366, 768):
+            control = self.root / f"omarchy-extend-display-{self.port}.sock"
+            clients = json.loads(sp.check_output(["wayvncctl", "-S", control, "-j", "client-list"],
+                                                 env=self.env, timeout=3))
+            self.assertEqual([client["seat"] for client in clients], ["Hyprland"])
+            self.assertEqual(self.monitors(), self.original | {self.output})
+        self.assertEqual(proc.wait(timeout=3), 0, log.read_text())
 
 
 if __name__ == "__main__":
