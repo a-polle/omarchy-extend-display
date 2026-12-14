@@ -2,7 +2,7 @@
 
 Turn a spare laptop, an old Mac or a tablet into one more screen for your Omarchy desktop. The Omarchy machine creates a virtual monitor and sends its picture through SSH, the encrypted remote login that Omarchy already has. The other device needs only an SSH client and a viewer for VNC, a common protocol for showing a remote screen.
 
-**Two Omarchy machines?** Use `gliff --headless user@host` on the machine that should show the picture. gliff is Omarchy's own remote desktop and is already installed. It sizes the virtual monitor to its window and encodes video on the graphics chip where it can. This project is for screens that cannot run gliff.
+**Two Omarchy machines?** Use `gliff --headless user@host` on the machine that should show the picture. gliff is Omarchy's own remote desktop and is already installed. It sizes the virtual monitor to its window and encodes video on the graphics chip where it can. This project is for screens that cannot run gliff. [omarchy-screen-share](https://github.com/a-polle/omarchy-screen-share) wraps that in commands and menu rows, and also does control and present.
 
 - The **host** is the Omarchy machine that runs your apps. Hyprland adds a virtual monitor next to the existing display, and WayVNC streams it.
 - The **viewer** shows that monitor in a window or full screen. Its keyboard and mouse can control the host.
