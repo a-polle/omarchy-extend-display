@@ -1,0 +1,176 @@
+"""Run against a disposable Hyprland instance nested in the current session."""
+
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess as sp
+import tempfile
+import time
+import unittest
+
+from viewer import connect
+
+SCRIPT = Path(__file__).resolve().parents[1] / "omarchy-extend-display"
+
+
+def eventually(predicate, timeout=6):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = predicate()
+        if result:
+            return result
+        time.sleep(0.04)
+    raise AssertionError("Timed out waiting for the test session")
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except sp.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise
+
+
+class Display(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        parent = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
+        if not parent.is_socket():
+            raise RuntimeError("Run inside a Wayland session")
+        tmp = tempfile.TemporaryDirectory(prefix="extend-", dir="/tmp")
+        cls.addClassCleanup(tmp.cleanup)
+        root = cls.root = Path(tmp.name)
+        env = cls.env = {k: v for k, v in os.environ.items()
+                         if not k.startswith(("EXTEND_", "HYPRLAND_", "XDG_"))
+                         and k not in ("DISPLAY", "SWAYSOCK")}
+        env.update(HOME=tmp.name, XDG_RUNTIME_DIR=tmp.name, WAYLAND_DISPLAY=str(parent),
+                   HYPRLAND_NO_SD_VARS="1", HYPRLAND_NO_SD_NOTIFY="1",
+                   DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/bus")
+        config = root / "hyprland.lua"
+        config.touch()
+        with (root / "hypr.log").open("w") as log:
+            compositor = sp.Popen(["Hyprland", "-c", config], env=env,
+                                  stdout=log, stderr=sp.STDOUT)
+        cls.addClassCleanup(stop, compositor)
+        try:
+            wayland = eventually(lambda: next((p for p in root.glob("wayland-*")
+                                                if p.is_socket()), None))
+            signature = eventually(lambda: next((root / "hypr").glob("*/.socket.sock"), None))
+            env.update(WAYLAND_DISPLAY=wayland.name,
+                       HYPRLAND_INSTANCE_SIGNATURE=signature.parent.name)
+            cls.original = eventually(cls.monitors)
+        except Exception:
+            print((root / "hypr.log").read_text()[-1500:])
+            raise
+
+    @classmethod
+    def ctl(cls, *args):
+        return sp.check_output(["hyprctl", *args], env=cls.env, text=True, timeout=3).strip()
+
+    @classmethod
+    def monitors(cls):
+        return {m["name"] for m in json.loads(cls.ctl("-j", "monitors"))}
+
+    def setUp(self):
+        self.port = free_port()
+        self.output = f"HEADLESS-extend-{self.port}"
+
+    def tearDown(self):
+        self.doCleanups()
+        self.assertEqual(self.monitors(), self.original)
+        self.assertFalse(list(self.root.glob("omarchy-extend-display-*.sock")))
+
+    def start(self, port=None, ready=True, **settings):
+        port = port or self.port
+        log = self.root / f"{port}-{time.monotonic_ns()}.log"
+        with log.open("w") as out:
+            proc = sp.Popen([SCRIPT, str(port)], stdout=out, stderr=sp.STDOUT,
+                            env={**self.env, **settings})
+        self.addCleanup(stop, proc)
+        if ready:
+            eventually(lambda: proc.poll() is not None or "Serving " in log.read_text())
+            self.assertIsNone(proc.poll(), log.read_text())
+        return proc, log
+
+    def test_invalid_settings(self):
+        for key, value in [("EXTEND_MODE", "0x720"), ("EXTEND_SCALE", "0"),
+                           ("EXTEND_POSITION", "auto;"), ("EXTEND_FPS", "-1"),
+                           ("EXTEND_START_TIMEOUT", "0"), ("EXTEND_PORT", "65536"),
+                           ("EXTEND_PORT", "05901"), ("WAYLAND_DISPLAY", "")]:
+            with self.subTest(key=key):
+                result = sp.run([SCRIPT], env={**self.env, key: value},
+                                capture_output=True, text=True, timeout=2)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("omarchy-extend-display:", result.stderr)
+
+    def test_duplicate_and_timeout(self):
+        proc, log = self.start(EXTEND_START_TIMEOUT="2")
+        other, failure = self.start(ready=False)
+        self.assertEqual(other.wait(timeout=2), 1)
+        self.assertIn("already running", failure.read_text())
+        self.assertIn(self.output, self.monitors())
+        self.assertEqual(proc.wait(timeout=4), 0, log.read_text())
+        self.assertIn("No viewer", log.read_text())
+
+    def test_existing_output(self):
+        self.assertEqual(self.ctl("output", "create", "headless", self.output), "ok")
+        self.addCleanup(self.ctl, "output", "remove", self.output)
+        proc, log = self.start(ready=False)
+        self.assertEqual(proc.wait(timeout=3), 1, log.read_text())
+        self.assertIn(self.output, self.monitors())
+
+    def test_port_busy(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", self.port))
+            sock.listen()
+            proc, log = self.start(ready=False)
+            self.assertEqual(proc.wait(timeout=4), 1, log.read_text())
+            self.assertIn("WayVNC", log.read_text())
+
+    def test_stop_and_reuse(self):
+        proc, _ = self.start(ready=False)
+        eventually(lambda: self.output in self.monitors())
+        stop(proc)
+        self.assertNotIn(self.output, self.monitors())
+        proc, log = self.start(EXTEND_MODE="1280x720@60", EXTEND_POSITION="auto-left")
+        with connect(self.port, 1280, 720):
+            stop(proc)
+        self.assertEqual(proc.returncode, 0, log.read_text())
+
+    def test_control_connection_lost(self):
+        proc, log = self.start()
+        children = Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_text().split()
+        watcher, = [pid for pid in children
+                    if Path(f"/proc/{pid}/comm").read_text().strip() == "wayvncctl"]
+        os.kill(int(watcher), 15)
+        self.assertEqual(proc.wait(timeout=3), 1, log.read_text())
+        self.assertIn("Lost WayVNC event stream", log.read_text())
+
+    def test_independent_monitors(self):
+        first, log = self.start(EXTEND_START_TIMEOUT="3")
+        second_port = free_port()
+        second, other_log = self.start(second_port, EXTEND_MODE="1024x768")
+        with connect(second_port, 1024, 768):
+            with connect(self.port, 1366, 768):
+                time.sleep(3.1)
+                self.assertIsNone(first.poll(), log.read_text())
+                self.ctl("output", "remove", self.output)
+                self.assertEqual(first.wait(timeout=2), 1, log.read_text())
+                self.assertIn("changed capture", log.read_text())
+            self.assertIsNone(second.poll(), other_log.read_text())
+            self.assertEqual(self.monitors(), self.original | {f"HEADLESS-extend-{second_port}"})
+        self.assertEqual(second.wait(timeout=3), 0, other_log.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
