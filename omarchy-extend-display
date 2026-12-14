@@ -20,7 +20,7 @@ if ! [[ $port =~ ^[1-9][0-9]{3,4}$ ]] || (( port > 65535 )); then die "Invalid p
 [[ $start_timeout =~ ^[1-9][0-9]{0,3}$ ]] || die "Invalid start timeout"
 [[ -n ${XDG_RUNTIME_DIR:-} && -n ${WAYLAND_DISPLAY:-} && -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || die "Start this in a Hyprland session"
 
-for tool in hyprctl wayvnc wayvncctl jq flock timeout; do
+for tool in hyprctl wayvnc wayvncctl jq flock timeout socat; do
   command -v "$tool" >/dev/null || die "Missing command: $tool"
 done
 
@@ -33,6 +33,7 @@ vnc_socket="$session.vnc"
 output="HEADLESS-extend-$port"
 vnc_pid=
 event_pid=
+reload_pid=
 
 configure() {
   [[ $(hyprctl eval "hl.monitor({ output = \"$output\", mode = \"$mode\", position = \"$position\", scale = $scale })") == ok ]]
@@ -48,6 +49,10 @@ cleanup() {
   if [[ -n $event_pid ]]; then
     kill "$event_pid" 2>/dev/null || true
     wait "$event_pid" 2>/dev/null || true
+  fi
+  if [[ -n $reload_pid ]]; then
+    kill "$reload_pid" 2>/dev/null || true
+    wait "$reload_pid" 2>/dev/null || true
   fi
   rm -f -- "$socket" "$vnc_socket"
   hyprctl output remove "$output" >/dev/null 2>&1 || printf 'Check whether %s still exists\n' "$output" >&2
@@ -110,6 +115,16 @@ if ! timeout 2 wayvncctl -S "$socket" -j output-list |
   jq -e --arg output "$output" '[.[] | select(.captured) | .name] == [$output]' >/dev/null; then
   die "Could not confirm capture of $output"
 fi
+
+# A config reload drops monitor rules set at runtime, and Hyprland then gives
+# the output its default mode and place. Apply the settings again each time.
+exec {reloads}< <(exec socat -u "UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" - 2>/dev/null)
+reload_pid=$!
+while IFS= read -r -u "$reloads" event; do
+  if [[ $event == "configreloaded>>"* ]]; then
+    configure || printf 'Could not restore %s after a config reload\n' "$output" >&2
+  fi
+done {lock_fd}>&- {events}<&- &
 
 clients=$(timeout 2 wayvncctl -S "$socket" -j client-list) || die "Could not check viewers"
 connected=$(jq -e 'if type == "array" then length else error("Invalid client list") end' <<<"$clients")

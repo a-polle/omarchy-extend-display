@@ -119,6 +119,10 @@ class Display(unittest.TestCase):
     def monitors(cls):
         return {m["name"] for m in json.loads(cls.ctl("-j", "monitors"))}
 
+    @classmethod
+    def monitor(cls, name):
+        return next((m for m in json.loads(cls.ctl("-j", "monitors")) if m["name"] == name), None)
+
     def vnc(self, port=None):
         return self.root / f"omarchy-extend-display-{port or self.port}.vnc"
 
@@ -182,6 +186,19 @@ class Display(unittest.TestCase):
         with connect(self.vnc(), 1366, 768):
             pass
         self.assertEqual(proc.wait(timeout=3), 0, log.read_text())
+
+    def test_config_reload(self):
+        proc, log = self.start(EXTEND_MODE="1280x720", EXTEND_POSITION="auto-left")
+
+        def placed():
+            found = self.monitor(self.output)
+            return (found["width"], found["height"], found["x"]) == (1280, 720, -1280)
+
+        self.assertTrue(placed())
+        self.ctl("reload")
+        time.sleep(1)
+        eventually(placed)
+        self.assertIsNone(proc.poll(), log.read_text())
 
     def test_stop_and_reuse(self):
         proc, _ = self.start(ready=False)
