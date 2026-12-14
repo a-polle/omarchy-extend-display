@@ -3,6 +3,8 @@
 import json
 import os
 from pathlib import Path
+import shlex
+import signal
 import socket
 import subprocess as sp
 import tempfile
@@ -12,6 +14,7 @@ import unittest
 from viewer import connect
 
 SCRIPT = Path(__file__).resolve().parents[1] / "omarchy-extend-display"
+BASE = "HEADLESS-base"
 
 
 def eventually(predicate, timeout=6):
@@ -53,25 +56,59 @@ class Display(unittest.TestCase):
         env = cls.env = {k: v for k, v in os.environ.items()
                          if not k.startswith(("EXTEND_", "HYPRLAND_", "XDG_"))
                          and k not in ("DISPLAY", "SWAYSOCK")}
-        env.update(HOME=tmp.name, XDG_RUNTIME_DIR=tmp.name, WAYLAND_DISPLAY=str(parent),
-                   HYPRLAND_NO_SD_VARS="1", HYPRLAND_NO_SD_NOTIFY="1",
-                   DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/bus")
+        nested = dict(HOME=tmp.name, XDG_RUNTIME_DIR=tmp.name, WAYLAND_DISPLAY=str(parent),
+                      HYPRLAND_NO_SD_VARS="1", HYPRLAND_NO_SD_NOTIFY="1",
+                      DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/bus")
+        env.update(nested)
         config = root / "hyprland.lua"
         config.touch()
-        with (root / "hypr.log").open("w") as log:
-            compositor = sp.Popen(["Hyprland", "-c", config], env=env,
-                                  stdout=log, stderr=sp.STDOUT)
-        cls.addClassCleanup(stop, compositor)
+        cls.pidfile = root / "hypr.pid"
+        launcher = root / "run-hypr.sh"
+        exports = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in nested.items())
+        launcher.write_text(
+            f"#!/bin/bash\n{exports}unset HYPRLAND_INSTANCE_SIGNATURE DISPLAY\n"
+            f"echo $$ >{shlex.quote(str(cls.pidfile))}\n"
+            f"exec Hyprland -c {shlex.quote(str(config))} >{shlex.quote(str(root / 'hypr.log'))} 2>&1\n")
+        launcher.chmod(0o755)
+        if "HYPRLAND_INSTANCE_SIGNATURE" in os.environ:
+            # A hidden workspace keeps the nested window from taking focus.
+            where = '{ workspace = "special:extend-test silent", float = true, no_initial_focus = true }'
+            sp.run(["hyprctl", "dispatch", f"hl.dsp.exec_cmd({json.dumps(str(launcher))}, {where})"],
+                   check=True, stdout=sp.DEVNULL, timeout=3)
+        else:
+            sp.Popen([launcher])
+        cls.addClassCleanup(cls.stop_compositor)
         try:
             wayland = eventually(lambda: next((p for p in root.glob("wayland-*")
                                                 if p.is_socket()), None))
             signature = eventually(lambda: next((root / "hypr").glob("*/.socket.sock"), None))
             env.update(WAYLAND_DISPLAY=wayland.name,
                        HYPRLAND_INSTANCE_SIGNATURE=signature.parent.name)
-            cls.original = eventually(cls.monitors)
+            eventually(cls.monitors)
+            # Tests need no window on the desktop. Keep one headless output
+            # as the reference screen and drop the one backed by a window.
+            cls.ctl("output", "create", "headless", BASE)
+            for name in cls.monitors() - {BASE}:
+                cls.ctl("output", "remove", name)
+            cls.original = eventually(lambda: cls.monitors() == {BASE} and {BASE})
         except Exception:
             print((root / "hypr.log").read_text()[-1500:])
             raise
+
+    @classmethod
+    def stop_compositor(cls):
+        if not cls.pidfile.exists():
+            return
+        pid = int(cls.pidfile.read_text())
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.kill(pid, sig)
+                eventually(lambda: not Path(f"/proc/{pid}").exists(), timeout=3)
+                return
+            except ProcessLookupError:
+                return
+            except AssertionError:
+                continue
 
     @classmethod
     def ctl(cls, *args):
