@@ -6,8 +6,10 @@ import sys
 import time
 
 
-def connect(port, width, height):
-    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+def connect(path, width, height):
+    sock = socket.socket(socket.AF_UNIX)
+    sock.settimeout(5)
+    sock.connect(str(path))
 
     def receive(size):
         data = bytearray()
@@ -39,10 +41,10 @@ def connect(port, width, height):
     remaining = rw * rh * (bpp // 8)
     while remaining:
         remaining -= len(receive(min(remaining, 65536)))
-    print(f"Received {rw}x{rh} pixels from {w}x{h} on port {port}", flush=True)
+    print(f"Received {rw}x{rh} pixels from {w}x{h} at {path}", flush=True)
     return sock
 
 
 if __name__ == "__main__":
-    with connect(*map(int, sys.argv[1:4])):
+    with connect(sys.argv[1], int(sys.argv[2]), int(sys.argv[3])):
         time.sleep(float(sys.argv[4]))

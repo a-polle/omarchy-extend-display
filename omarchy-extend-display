@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 077
 
 mode=${EXTEND_MODE:-1366x768@60}
 scale=${EXTEND_SCALE:-1}
@@ -28,9 +29,14 @@ exec {lock_fd}>"$session.lock"
 flock -n "$lock_fd" || die "A session is already running on port $port"
 
 socket="$session.sock"
+vnc_socket="$session.vnc"
 output="HEADLESS-extend-$port"
 vnc_pid=
 event_pid=
+
+configure() {
+  [[ $(hyprctl eval "hl.monitor({ output = \"$output\", mode = \"$mode\", position = \"$position\", scale = $scale })") == ok ]]
+}
 
 cleanup() {
   trap - EXIT
@@ -43,7 +49,7 @@ cleanup() {
     kill "$event_pid" 2>/dev/null || true
     wait "$event_pid" 2>/dev/null || true
   fi
-  rm -f -- "$socket"
+  rm -f -- "$socket" "$vnc_socket"
   hyprctl output remove "$output" >/dev/null 2>&1 || printf 'Check whether %s still exists\n' "$output" >&2
 }
 
@@ -54,10 +60,10 @@ fi
 # Cleanup owns this name from here, even if a stop arrives during creation.
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
-rm -f -- "$socket"
+rm -f -- "$socket" "$vnc_socket"
 
 [[ $(hyprctl output create headless "$output") == ok ]] || die "Could not create $output"
-[[ $(hyprctl eval "hl.monitor({ output = \"$output\", mode = \"$mode\", position = \"$position\", scale = $scale })") == ok ]] || die "Could not configure $output"
+configure || die "Could not configure $output"
 
 width=${mode%%x*}
 height=${mode#*x}
@@ -71,10 +77,12 @@ for (( attempt = 0; attempt < 25; attempt++ )); do
 done
 (( attempt < 25 )) || die "$output did not reach ${width}x${height}"
 
-# SSH provides authentication and encryption. Ignore default WayVNC config so
-# the listener and capture selection always come from these arguments.
+# SSH provides authentication and encryption. The server listens on a socket
+# in the runtime directory, which only this user can enter, so no TCP port is
+# open on the host. Ignore default WayVNC config so the listener and capture
+# selection always come from these arguments.
 wayvnc -C /dev/null -o "$output" -S "$socket" -e -R -r -f "$fps" \
-  -n "Omarchy extended display" "127.0.0.1:$port" {lock_fd}>&- &
+  -n "Omarchy extended display" "unix:$vnc_socket" {lock_fd}>&- &
 vnc_pid=$!
 
 # The control socket becomes available only after WayVNC initializes.
@@ -105,7 +113,7 @@ fi
 
 clients=$(timeout 2 wayvncctl -S "$socket" -j client-list) || die "Could not check viewers"
 connected=$(jq -e 'if type == "array" then length else error("Invalid client list") end' <<<"$clients")
-printf 'Serving %s at 127.0.0.1:%s\n' "$output" "$port"
+printf 'Serving %s at %s\n' "$output" "$vnc_socket"
 
 no_viewer() {
   printf 'No viewer connected within %s seconds\n' "$start_timeout"

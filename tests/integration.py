@@ -6,6 +6,7 @@ from pathlib import Path
 import shlex
 import signal
 import socket
+import stat
 import subprocess as sp
 import tempfile
 import time
@@ -118,6 +119,9 @@ class Display(unittest.TestCase):
     def monitors(cls):
         return {m["name"] for m in json.loads(cls.ctl("-j", "monitors"))}
 
+    def vnc(self, port=None):
+        return self.root / f"omarchy-extend-display-{port or self.port}.vnc"
+
     def setUp(self):
         self.port = free_port()
         self.output = f"HEADLESS-extend-{self.port}"
@@ -126,6 +130,7 @@ class Display(unittest.TestCase):
         self.doCleanups()
         self.assertEqual(self.monitors(), self.original)
         self.assertFalse(list(self.root.glob("omarchy-extend-display-*.sock")))
+        self.assertFalse(list(self.root.glob("omarchy-extend-display-*.vnc")))
 
     def start(self, port=None, ready=True, **settings):
         port = port or self.port
@@ -166,13 +171,17 @@ class Display(unittest.TestCase):
         self.assertEqual(proc.wait(timeout=3), 1, log.read_text())
         self.assertIn(self.output, self.monitors())
 
-    def test_port_busy(self):
+    def test_private_socket(self):
+        self.vnc().write_text("left over from a crash")
+        proc, log = self.start()
+        mode = self.vnc().stat().st_mode
+        self.assertTrue(stat.S_ISSOCK(mode), log.read_text())
+        self.assertEqual(stat.S_IMODE(mode) & 0o077, 0)
         with socket.socket() as sock:
-            sock.bind(("127.0.0.1", self.port))
-            sock.listen()
-            proc, log = self.start(ready=False)
-            self.assertEqual(proc.wait(timeout=4), 1, log.read_text())
-            self.assertIn("WayVNC", log.read_text())
+            self.assertNotEqual(sock.connect_ex(("127.0.0.1", self.port)), 0)
+        with connect(self.vnc(), 1366, 768):
+            pass
+        self.assertEqual(proc.wait(timeout=3), 0, log.read_text())
 
     def test_stop_and_reuse(self):
         proc, _ = self.start(ready=False)
@@ -180,7 +189,7 @@ class Display(unittest.TestCase):
         stop(proc)
         self.assertNotIn(self.output, self.monitors())
         proc, log = self.start(EXTEND_MODE="1280x720@60", EXTEND_POSITION="auto-left")
-        with connect(self.port, 1280, 720):
+        with connect(self.vnc(), 1280, 720):
             stop(proc)
         self.assertEqual(proc.returncode, 0, log.read_text())
 
@@ -197,8 +206,8 @@ class Display(unittest.TestCase):
         first, log = self.start(EXTEND_START_TIMEOUT="3")
         second_port = free_port()
         second, other_log = self.start(second_port, EXTEND_MODE="1024x768")
-        with connect(second_port, 1024, 768):
-            with connect(self.port, 1366, 768):
+        with connect(self.vnc(second_port), 1024, 768):
+            with connect(self.vnc(), 1366, 768):
                 time.sleep(3.1)
                 self.assertIsNone(first.poll(), log.read_text())
                 self.ctl("output", "remove", self.output)
