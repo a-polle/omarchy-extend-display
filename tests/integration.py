@@ -187,6 +187,20 @@ class Display(unittest.TestCase):
             pass
         self.assertEqual(proc.wait(timeout=3), 0, log.read_text())
 
+    def test_positions(self):
+        sides = {"auto-left": lambda b, m: (m["x"] + 1280, m["y"]) == (b["x"], b["y"]),
+                 "auto-right": lambda b, m: (m["x"], m["y"]) == (b["x"] + b["width"] / b["scale"], b["y"]),
+                 "auto-up": lambda b, m: (m["x"], m["y"] + 720) == (b["x"], b["y"]),
+                 "auto-down": lambda b, m: (m["x"], m["y"]) == (b["x"], b["y"] + b["height"] / b["scale"])}
+        for position, beside in sides.items():
+            with self.subTest(position=position):
+                port = free_port()
+                proc, log = self.start(port, EXTEND_MODE="1280x720", EXTEND_POSITION=position)
+                base, found = self.monitor(BASE), self.monitor(f"HEADLESS-extend-{port}")
+                self.assertTrue(beside(base, found), (base["x"], base["y"], found["x"], found["y"]))
+                stop(proc)
+                eventually(lambda: self.monitors() == self.original)
+
     def test_config_reload(self):
         proc, log = self.start(EXTEND_MODE="1280x720", EXTEND_POSITION="auto-left")
 
