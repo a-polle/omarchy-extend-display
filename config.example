@@ -1,9 +1,20 @@
 # Copy to ~/.config/omarchy-extend-display/config and restart the user service.
 # For omarchy-extend-display@5902.service, use 5902.conf in the same directory.
-# The instance number sets the port for numbered services.
+# The number after @ replaces EXTEND_PORT for numbered services.
+
+# Size and refresh rate of the virtual monitor. Match the viewer's screen.
 EXTEND_MODE=1366x768@60
 EXTEND_SCALE=1
+
+# Side of the existing display: auto-right, auto-left, auto-up or auto-down.
+# Coordinates such as -1366x0 also work.
 EXTEND_POSITION=auto-right
+
+# Frames per second sent to the viewer.
 EXTEND_FPS=30
+
+# Names the monitor and its socket. No network port is opened on the host.
 EXTEND_PORT=5901
+
+# Seconds to wait for the first viewer before the monitor is removed.
 EXTEND_START_TIMEOUT=60

@@ -1,5 +1,5 @@
 [Unit]
-Description=Serve an Omarchy extended display on loopback port %i
+Description=Serve extra Omarchy monitor %i to a VNC viewer over SSH
 After=graphical-session.target
 PartOf=graphical-session.target
 
